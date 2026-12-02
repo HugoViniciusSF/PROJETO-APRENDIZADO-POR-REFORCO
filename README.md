@@ -2,6 +2,17 @@
 
 Projeto para avaliar se agentes de aprendizado por reforço (Q-learning tabular e DQN) reduzem as filas e o tempo de espera em um cruzamento semaforizado frente a dois controladores tradicionais: ciclo fixo ajustado e maior fila.
 
+## Ambiente e testes
+
+Na raiz do repositório, crie o ambiente virtual com Python 3.12 ou troque `python3.12` por `python3.11` se essa for a versão instalada.
+
+```sh
+python3.12 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+pytest -q testes.py
+```
+
 ## Como funciona a simulação
 
 O ambiente segue a API do Gymnasium para modelar um cruzamento com duas filas, norte-sul e leste-oeste:
