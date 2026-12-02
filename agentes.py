@@ -1,6 +1,10 @@
 import json
+from collections import deque
+from copy import deepcopy
 
 import numpy as np
+import torch
+from torch import nn
 
 from simulador import ACAO_MANTER, ACAO_TROCAR, CENARIOS, VERDE_EW, VERDE_NS
 
@@ -80,6 +84,7 @@ class QLearning:
         self.total_passos_treino = int(total_passos_treino)
         self.epsilon = self.epsilon_inicial
         self.passos_treino = 0
+        self._somente_avaliacao = False
 
         # Gerador próprio para manter a exploração separada do tráfego do ambiente.
         self.rng = np.random.default_rng(int(seed))
@@ -87,7 +92,7 @@ class QLearning:
         self.tabela_q = {}
 
     def escolher_acao(self, obs, avaliar=False):
-        if not avaliar and self.rng.random() < self.epsilon:
+        if not (avaliar or self._somente_avaliacao) and self.rng.random() < self.epsilon:
             return int(self.rng.integers(0, 2))
 
         valores = self.tabela_q.get(chave_estado(obs))
@@ -97,6 +102,9 @@ class QLearning:
         return ACAO_TROCAR if valores[1] > valores[0] else ACAO_MANTER
 
     def atualizar(self, obs, acao, recompensa, prox_obs, terminated, truncated=False):
+        if self._somente_avaliacao:
+            raise RuntimeError("A política carregada é somente para avaliação.")
+
         estado = chave_estado(obs)
         prox_estado = chave_estado(prox_obs)
         acao = int(acao)
@@ -157,4 +165,107 @@ class QLearning:
             (int(item[0]), int(item[1]), int(item[2]), int(item[3])): [float(item[4]), float(item[5])]
             for item in dados["tabela_q"]
         }
+        agente._somente_avaliacao = True
+        return agente
+
+
+class DQN:
+    """Agente DQN em CPU com memória de repetição e atualização suave da rede alvo."""
+
+    def __init__(self, total_passos_treino=120000, seed=42):
+        self.total_passos_treino = int(total_passos_treino)
+        self.passos_treino = 0
+        self.epsilon = 1.0
+        self.gamma = 0.99
+        self.tau = 0.01
+        self.rng = np.random.default_rng(int(seed))
+        self.memoria = deque(maxlen=10_000)
+        self._somente_avaliacao = False
+
+        # Inicializa a rede com a semente do agente e restaura o gerador global do PyTorch.
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(int(seed))
+            self.rede_online = nn.Sequential(
+                nn.Linear(4, 64, device="cpu", dtype=torch.float32),
+                nn.ReLU(),
+                nn.Linear(64, 2, device="cpu", dtype=torch.float32),
+            )
+        self.rede_alvo = deepcopy(self.rede_online).requires_grad_(False).eval()
+        self.otimizador = torch.optim.Adam(self.rede_online.parameters(), lr=1e-4)
+
+    def escolher_acao(self, obs, avaliar=False):
+        if not (avaliar or self._somente_avaliacao) and self.rng.random() < self.epsilon:
+            return int(self.rng.integers(0, 2))
+
+        with torch.no_grad():
+            estado = torch.tensor(np.asarray(obs).tolist(), dtype=torch.float32, device="cpu")
+            return int(self.rede_online(estado).argmax().item())
+
+    def atualizar(self, obs, acao, recompensa, prox_obs, terminated, truncated=False):
+        """Guarda a transição e devolve a perda após cada passo de otimização."""
+        if self._somente_avaliacao:
+            raise RuntimeError("A política carregada é somente para avaliação.")
+
+        acao = int(acao)
+        if acao not in (ACAO_MANTER, ACAO_TROCAR):
+            raise ValueError(f"Ação inválida: {acao!r}. Use 0 (manter) ou 1 (trocar).")
+
+        self.memoria.append((
+            np.array(obs, dtype=np.float32),
+            acao,
+            float(recompensa),
+            np.array(prox_obs, dtype=np.float32),
+            bool(terminated),
+            bool(truncated),
+        ))
+        self.passos_treino += 1
+        self.epsilon = calcular_epsilon_linear(self.passos_treino, self.total_passos_treino)
+
+        if self.passos_treino < 640:
+            return None
+        return self._treinar_lote()
+
+    def _treinar_lote(self):
+        indices = self.rng.choice(len(self.memoria), size=64, replace=False)
+        lote = [self.memoria[indice] for indice in indices]
+        obs, acoes, recompensas, prox_obs, terminados, _ = zip(*lote)
+
+        # Listas mantêm a conversão compatível com versões do PyTorch anteriores ao NumPy 2.
+        estados = torch.tensor([estado.tolist() for estado in obs], dtype=torch.float32, device="cpu")
+        proximos_estados = torch.tensor(
+            [estado.tolist() for estado in prox_obs], dtype=torch.float32, device="cpu"
+        )
+        acoes = torch.tensor(acoes, dtype=torch.long, device="cpu").unsqueeze(1)
+        recompensas = torch.tensor(recompensas, dtype=torch.float32, device="cpu")
+        terminados = torch.tensor(terminados, dtype=torch.bool, device="cpu")
+
+        valores = self.rede_online(estados).gather(1, acoes).squeeze(1)
+        with torch.no_grad():
+            # Truncamento encerra a coleta do episódio, mas preserva o valor futuro.
+            valor_futuro = self.rede_alvo(proximos_estados).amax(dim=1)
+            alvos = recompensas + self.gamma * valor_futuro.masked_fill(terminados, 0.0)
+
+        perda = nn.functional.mse_loss(valores, alvos)
+        self.otimizador.zero_grad()
+        perda.backward()
+        self.otimizador.step()
+
+        with torch.no_grad():
+            for alvo, online in zip(self.rede_alvo.parameters(), self.rede_online.parameters()):
+                alvo.lerp_(online, self.tau)
+        return perda.item()
+
+    def salvar(self, caminho):
+        """Salva os pesos da política aprendida para avaliação."""
+        torch.save(self.rede_online.state_dict(), caminho)
+
+    @classmethod
+    def carregar(cls, caminho):
+        #Carrega os pesos em CPU e disponibiliza a política somente para avaliação.
+        pesos = torch.load(caminho, map_location="cpu", weights_only=True)
+        agente = cls()
+        agente.rede_online.load_state_dict(pesos)
+        agente.rede_online.requires_grad_(False).eval()
+        agente.rede_alvo.load_state_dict(pesos)
+        agente._somente_avaliacao = True
         return agente

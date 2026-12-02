@@ -1,10 +1,12 @@
+import json
 import warnings
 
 from gymnasium.utils.env_checker import check_env
 import numpy as np
 import pytest
+import torch
 
-from agentes import CicloFixo, MaiorFila, QLearning, calcular_epsilon_linear, chave_estado
+from agentes import DQN, CicloFixo, MaiorFila, QLearning, calcular_epsilon_linear, chave_estado
 from simulador import (
     ACAO_MANTER,
     ACAO_TROCAR,
@@ -307,6 +309,160 @@ def test_q_learning_epsilon_avaliacao_e_persistencia(tmp_path):
     carregado = QLearning.carregar(caminho)
     assert carregado.tabela_q == agente.tabela_q
     assert carregado.escolher_acao(estado_troca, avaliar=True) == ACAO_TROCAR
+
+
+def test_q_learning_carrega_json_anterior_somente_para_avaliacao(tmp_path):
+    obs = np.array([1, 4, VERDE_NS, 8], dtype=np.int64)
+    caminho = tmp_path / "politica_anterior.json"
+    dados = {
+        "alpha": 0.1,
+        "gamma": 0.99,
+        "epsilon": 1.0,
+        "epsilon_inicial": 1.0,
+        "epsilon_final": 0.1,
+        "total_passos_treino": 1000,
+        "passos_treino": 12,
+        "tabela_q": [[1, 4, VERDE_NS, 8, -3.0, -1.0]],
+    }
+    caminho.write_text(json.dumps(dados), encoding="utf-8")
+
+    politica = QLearning.carregar(caminho, 42)
+    estado_rng = politica.rng.bit_generator.state
+
+    assert politica.escolher_acao(obs) == ACAO_TROCAR
+    with pytest.raises(RuntimeError, match="somente para avaliação"):
+        politica.atualizar(obs, ACAO_MANTER, -4.0, obs, terminated=False)
+
+    assert politica.rng.bit_generator.state == estado_rng
+    assert politica.tabela_q == {chave_estado(obs): [-3.0, -1.0]}
+    assert politica.passos_treino == 12
+    assert politica.epsilon == 1.0
+
+
+def test_dqn_redes_iniciais_em_cpu():
+    agente = DQN()
+    for rede in (agente.rede_online, agente.rede_alvo):
+        entrada, ativacao, saida = rede
+        assert isinstance(entrada, torch.nn.Linear)
+        assert (entrada.in_features, entrada.out_features) == (4, 64)
+        assert isinstance(ativacao, torch.nn.ReLU)
+        assert isinstance(saida, torch.nn.Linear)
+        assert (saida.in_features, saida.out_features) == (64, 2)
+
+    for online, alvo in zip(agente.rede_online.parameters(), agente.rede_alvo.parameters()):
+        torch.testing.assert_close(online, alvo)
+        assert online.device.type == alvo.device.type == "cpu"
+        assert online.data_ptr() != alvo.data_ptr()
+
+
+def test_dqn_replay_guarda_acao_solicitada_e_limita_capacidade():
+    env = CruzamentoEnv(max_passos=1)
+    obs, _ = env.reset(seed=1000)
+    prox_obs, recompensa, terminated, truncated, _ = env.step(ACAO_TROCAR)
+    assert prox_obs[2] == VERDE_NS
+    assert truncated and not terminated
+
+    agente = DQN()
+    agente.atualizar(obs, ACAO_TROCAR, recompensa, prox_obs, terminated, truncated)
+    transicao = agente.memoria[0]
+    estado, acao, retorno, proximo_estado, fim, limite = transicao
+    assert (acao, retorno, fim, limite) == (ACAO_TROCAR, recompensa, False, True)
+    assert estado.dtype == proximo_estado.dtype == np.float32
+    np.testing.assert_array_equal(estado, obs)
+    np.testing.assert_array_equal(proximo_estado, prox_obs)
+    assert not np.shares_memory(estado, obs)
+    assert not np.shares_memory(proximo_estado, prox_obs)
+
+    # Preenche a memória sem repetir milhares de passos de otimização.
+    transicao_posterior = (estado, ACAO_MANTER, retorno, proximo_estado, fim, limite)
+    agente.memoria.extend([transicao_posterior] * 9_999)
+    agente.atualizar(obs, ACAO_MANTER, recompensa, prox_obs, terminated, truncated)
+    assert len(agente.memoria) == 10_000
+    assert agente.memoria[0] is transicao_posterior
+    assert agente.memoria[-1][1] == ACAO_MANTER
+
+
+@pytest.mark.parametrize(
+    "terminated,truncated,alvo_esperado",
+    [(False, True, 2.93), (True, False, -4.0)],
+    ids=["truncamento", "terminacao"],
+)
+def test_dqn_primeira_otimizacao_alvo_e_atualizacao_suave(terminated, truncated, alvo_esperado):
+    agente = DQN(total_passos_treino=800)
+    assert isinstance(agente.otimizador, torch.optim.Adam)
+    assert agente.otimizador.param_groups[0]["lr"] == 1e-4
+    assert agente.epsilon == 1.0
+
+    # A rede online prefere manter e a rede alvo prefere trocar.
+    with torch.no_grad():
+        agente.rede_online[-1].weight.zero_()
+        agente.rede_online[-1].bias.copy_(torch.tensor([5.0, 1.0]))
+        agente.rede_alvo[-1].weight.zero_()
+        agente.rede_alvo[-1].bias.copy_(torch.tensor([2.0, 7.0]))
+
+    obs = np.array([2, 1, VERDE_NS, 5], dtype=np.int64)
+    prox_obs = np.array([1, 1, TRANSICAO_NS_PARA_EW, 1], dtype=np.int64)
+    transicao = (obs, ACAO_TROCAR, -4.0, prox_obs, terminated, truncated)
+    lotes = []
+    with agente.rede_online.register_forward_pre_hook(lambda _, entradas: lotes.append(entradas[0].shape)):
+        for _ in range(639):
+            assert agente.atualizar(*transicao) is None
+        assert agente.passos_treino == 639
+        assert agente.epsilon > 0.1
+        assert lotes == []
+
+        alvo_antes = [parametro.detach().clone() for parametro in agente.rede_alvo.parameters()]
+        perda = agente.atualizar(*transicao)
+        assert perda == pytest.approx((1.0 - alvo_esperado) ** 2)
+        assert agente.passos_treino == 640
+        assert agente.epsilon == pytest.approx(0.1)
+        assert lotes == [(64, 4)]
+        assert agente.rede_online[-1].bias[ACAO_TROCAR].item() != 1.0
+
+        pares = zip(alvo_antes, agente.rede_online.parameters(), agente.rede_alvo.parameters())
+        for anterior, online, alvo in pares:
+            torch.testing.assert_close(alvo, 0.99 * anterior + 0.01 * online.detach())
+            assert alvo.grad is None
+
+        assert agente.atualizar(*transicao) is not None
+        assert agente.epsilon == pytest.approx(0.1)
+        assert lotes == [(64, 4), (64, 4)]
+
+
+def test_dqn_treina_no_simulador_e_recarrega_para_avaliacao(tmp_path):
+    env = CruzamentoEnv("equilibrado")
+    obs, _ = env.reset(seed=42)
+    obs_inicial = obs.copy()
+    agente = DQN(total_passos_treino=645)
+
+    for _ in range(645):
+        acao = agente.escolher_acao(obs)
+        prox_obs, recompensa, terminated, truncated, _ = env.step(acao)
+        perda = agente.atualizar(obs, acao, recompensa, prox_obs, terminated, truncated)
+        obs = prox_obs
+        if terminated or truncated:
+            obs, _ = env.reset()
+
+    assert np.isfinite(perda)
+    assert agente.passos_treino == 645
+    assert agente.memoria[599][-1]
+
+    caminho = tmp_path / "dqn.pt"
+    pesos = {nome: peso.clone() for nome, peso in agente.rede_online.state_dict().items()}
+    agente.salvar(caminho)
+    politica = DQN.carregar(caminho)
+    estado_antes = (politica.passos_treino, politica.epsilon, politica.rng.bit_generator.state)
+
+    assert not politica.rede_online.training
+    for estado in (obs_inicial, obs, agente.memoria[599][3]):
+        assert politica.escolher_acao(estado) == agente.escolher_acao(estado, avaliar=True)
+    with pytest.raises(RuntimeError, match="somente para avaliação"):
+        politica.atualizar(obs, ACAO_MANTER, -4.0, obs, terminated=False)
+
+    assert (politica.passos_treino, politica.epsilon, politica.rng.bit_generator.state) == estado_antes
+    assert not politica.memoria
+    for nome, peso in politica.rede_online.state_dict().items():
+        torch.testing.assert_close(peso, pesos[nome])
 
 
 def test_controladores_e_q_learning_completam_episodio():
