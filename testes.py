@@ -29,8 +29,14 @@ def test_api_gymnasium_e_cenarios():
     assert (CENARIOS["predominio_ns"]["verde_fixo_ns"], CENARIOS["predominio_ns"]["verde_fixo_ew"]) == (25, 10)
     assert (CENARIOS["predominio_ew"]["verde_fixo_ns"], CENARIOS["predominio_ew"]["verde_fixo_ew"]) == (10, 25)
 
+    with pytest.raises(ValueError):
+        CruzamentoEnv("inexistente")
+
     with pytest.raises(RuntimeError):
         CruzamentoEnv("equilibrado").step(ACAO_MANTER)
+
+    with pytest.raises(ValueError):
+        env.reset(seed=7, options={"fase_inicial": 99})
 
     env.reset(seed=7)
     with pytest.raises(ValueError):
