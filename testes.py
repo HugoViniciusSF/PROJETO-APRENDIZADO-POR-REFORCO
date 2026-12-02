@@ -4,6 +4,7 @@ from gymnasium.utils.env_checker import check_env
 import numpy as np
 import pytest
 
+from agentes import CicloFixo, MaiorFila, QLearning, calcular_epsilon_linear, chave_estado
 from simulador import (
     ACAO_MANTER,
     ACAO_TROCAR,
@@ -91,7 +92,7 @@ def test_verde_minimo_e_transicao_de_tres_intervalos():
         _, _, _, _, info = env.step(ACAO_TROCAR)
         assert info["fase"] == VERDE_NS and info["tempo_na_fase"] == passo
 
-    # A troca consome 3 intervalos sem atendimento (2 de amarelo e 1 de vermelho geral).
+    # A troca consome 3 intervalos sem atendimento: 2 de amarelo e 1 de vermelho geral.
     transicao = [env.step(ACAO_TROCAR)[4] for _ in range(3)]
     assert [t["fase"] for t in transicao] == [TRANSICAO_NS_PARA_EW] * 3
     assert [t["sinal"] for t in transicao] == ["amarelo_ns", "amarelo_ns", "vermelho_geral"]
@@ -210,3 +211,126 @@ def test_alternancia_inicial_e_evolucao_entre_episodios():
     o1000, _ = env.reset(seed=1000)
     o1001, _ = env.reset(seed=1001)
     assert (o1000[2], o1001[2]) == (VERDE_NS, VERDE_EW)
+
+
+def test_ciclo_fixo_respeita_tempos_por_cenario():
+    assert (CicloFixo("equilibrado").verde_ns, CicloFixo("equilibrado").verde_ew) == (15, 15)
+    assert (CicloFixo("predominio_ns").verde_ns, CicloFixo("predominio_ns").verde_ew) == (25, 10)
+    assert (CicloFixo("predominio_ew").verde_ns, CicloFixo("predominio_ew").verde_ew) == (10, 25)
+
+    with pytest.raises(ValueError):
+        CicloFixo("inexistente")
+
+    env = CruzamentoEnv("predominio_ns", max_passos=45)
+    controlador = CicloFixo("predominio_ns")
+    obs, _ = env.reset(seed=1000, options={"fase_inicial": VERDE_NS})
+
+    fases = []
+    for _ in range(45):
+        obs, _, _, _, info = env.step(controlador.escolher_acao(obs))
+        fases.append(info["fase"])
+
+    # 25 s de verde NS + 3 s de transição + 10 s de verde EW + 3 s de transição + retorno a NS.
+    esperado = (
+        [VERDE_NS] * 25
+        + [TRANSICAO_NS_PARA_EW] * 3
+        + [VERDE_EW] * 10
+        + [TRANSICAO_EW_PARA_NS] * 3
+        + [VERDE_NS] * 4
+    )
+    assert fases == esperado
+
+
+def test_maior_fila_regra_empate_e_transicao():
+    controlador = MaiorFila()
+
+    assert controlador.escolher_acao(np.array([2, 5, VERDE_NS, 10])) == ACAO_TROCAR
+    assert controlador.escolher_acao(np.array([5, 5, VERDE_NS, 10])) == ACAO_MANTER
+    assert controlador.escolher_acao(np.array([6, 2, VERDE_NS, 10])) == ACAO_MANTER
+
+    assert controlador.escolher_acao(np.array([7, 3, VERDE_EW, 10])) == ACAO_TROCAR
+    assert controlador.escolher_acao(np.array([3, 3, VERDE_EW, 10])) == ACAO_MANTER
+    assert controlador.escolher_acao(np.array([1, 4, VERDE_EW, 10])) == ACAO_MANTER
+
+    assert controlador.escolher_acao(np.array([10, 0, TRANSICAO_NS_PARA_EW, 1])) == ACAO_MANTER
+    assert controlador.escolher_acao(np.array([0, 10, TRANSICAO_EW_PARA_NS, 2])) == ACAO_MANTER
+
+
+def test_q_learning_atualizacao_truncamento_e_termino():
+    agente = QLearning(alpha=0.1, gamma=0.99, total_passos_treino=1000, seed=42)
+    obs = np.array([3, 2, VERDE_NS, 2], dtype=np.int64)
+    prox_obs = np.array([2, 3, VERDE_NS, 3], dtype=np.int64)
+    agente.tabela_q[chave_estado(prox_obs)] = [2.0, 5.0]
+
+    # Mesmo em truncamento, preserva valor futuro.
+    agente.atualizar(obs, ACAO_TROCAR, -4.0, prox_obs, terminated=False, truncated=True)
+    alvo_truncado = -4.0 + 0.99 * 5.0
+    assert agente.tabela_q[chave_estado(obs)][ACAO_TROCAR] == pytest.approx(0.1 * alvo_truncado)
+    assert agente.tabela_q[chave_estado(obs)][ACAO_MANTER] == 0.0
+
+    # Em término natural com terminated=True, o valor futuro é zerado.
+    obs_terminal = np.array([1, 1, VERDE_EW, 10], dtype=np.int64)
+    agente.atualizar(obs_terminal, ACAO_MANTER, -4.0, prox_obs, terminated=True, truncated=False)
+    assert agente.tabela_q[chave_estado(obs_terminal)][ACAO_MANTER] == pytest.approx(-0.4)
+
+
+def test_q_learning_epsilon_avaliacao_e_persistencia(tmp_path):
+    assert calcular_epsilon_linear(0, 1000) == pytest.approx(1.0)
+    assert calcular_epsilon_linear(400, 1000) == pytest.approx(0.55)
+    assert calcular_epsilon_linear(800, 1000) == pytest.approx(0.1)
+    assert calcular_epsilon_linear(1000, 1000) == pytest.approx(0.1)
+
+    agente = QLearning(alpha=0.1, gamma=0.99, total_passos_treino=1000, seed=42)
+    estado_empate = np.array([1, 1, VERDE_NS, 5], dtype=np.int64)
+    estado_troca = np.array([1, 4, VERDE_NS, 8], dtype=np.int64)
+    estado_inedito = np.array([9, 9, VERDE_EW, 12], dtype=np.int64)
+
+    agente.tabela_q[chave_estado(estado_empate)] = [-1.5, -1.5]
+    agente.tabela_q[chave_estado(estado_troca)] = [-3.0, -1.0]
+    tamanho_antes = len(agente.tabela_q)
+
+    # Em avaliação, desativa exploração, usa ação 0 em empate/inédito e não altera a tabela.
+    assert agente.escolher_acao(estado_empate, avaliar=True) == ACAO_MANTER
+    assert agente.escolher_acao(estado_troca, avaliar=True) == ACAO_TROCAR
+    assert agente.escolher_acao(estado_inedito, avaliar=True) == ACAO_MANTER
+    assert len(agente.tabela_q) == tamanho_antes
+    assert chave_estado(estado_inedito) not in agente.tabela_q
+
+    caminho = tmp_path / "q_learning.json"
+    agente.salvar(caminho)
+    carregado = QLearning.carregar(caminho)
+    assert carregado.tabela_q == agente.tabela_q
+    assert carregado.escolher_acao(estado_troca, avaliar=True) == ACAO_TROCAR
+
+
+def test_controladores_e_q_learning_completam_episodio():
+    controladores = [
+        ("ciclo_fixo", CicloFixo("equilibrado")),
+        ("maior_fila", MaiorFila()),
+        ("q_learning", QLearning(total_passos_treino=600, seed=42)),
+    ]
+
+    chegadas_referencia = None
+    for nome, agente in controladores:
+        env = CruzamentoEnv("equilibrado")
+        obs, _ = env.reset(seed=1000)
+        chegadas = []
+
+        for _ in range(600):
+            acao = agente.escolher_acao(obs, avaliar=(nome != "q_learning"))
+            prox_obs, recompensa, terminated, truncated, info = env.step(acao)
+            if nome == "q_learning":
+                agente.atualizar(obs, acao, recompensa, prox_obs, terminated, truncated)
+            obs = prox_obs
+            chegadas.append((info["chegou_ns"], info["chegou_ew"]))
+
+        assert truncated
+        resumo = env.resumo_episodio()
+        assert resumo["fila_final_ns"] == resumo["chegadas_ns"] - resumo["atendidos_ns"]
+        assert resumo["fila_final_ew"] == resumo["chegadas_ew"] - resumo["atendidos_ew"]
+
+        if chegadas_referencia is None:
+            chegadas_referencia = chegadas
+        else:
+            assert chegadas == chegadas_referencia
+

@@ -88,7 +88,7 @@ class CruzamentoEnv(gym.Env):
         if seed is not None:
             return VERDE_NS if int(seed) % 2 == 0 else VERDE_EW
 
-        # Sem nova semente (entre episódios de treino), alterna a direção inicial.
+        # Sem nova semente entre episódios de treino, alterna a direção inicial.
         return VERDE_EW if self._ultima_fase_inicial == VERDE_NS else VERDE_NS
 
     def _observacao(self):
