@@ -38,7 +38,8 @@ class CruzamentoEnv(gym.Env):
     def __init__(self, cenario="equilibrado", p_ns=None, p_ew=None, max_passos=MAX_PASSOS_PADRAO):
         super().__init__()
         if cenario not in CENARIOS:
-            raise ValueError(f"Cenário desconhecido: {cenario!r}.")
+            opcoes = ", ".join(CENARIOS)
+            raise ValueError(f"Cenário desconhecido: {cenario!r}. Use uma das opções: {opcoes}.")
 
         config = CENARIOS[cenario]
         self.cenario = cenario
@@ -83,7 +84,7 @@ class CruzamentoEnv(gym.Env):
                 raise ValueError("fase_inicial deve ser VERDE_NS (0) ou VERDE_EW (2).")
             return fase
 
-        # Com semente explícita, a direção inicial depende dela para garantir reprodutibilidade.
+        # Com semente explícita, a direção inicial segue a semente para reproduzir a mesma partida.
         if seed is not None:
             return VERDE_NS if int(seed) % 2 == 0 else VERDE_EW
 
