@@ -1,5 +1,6 @@
 import json
 import warnings
+from copy import deepcopy
 
 from gymnasium.utils.env_checker import check_env
 import numpy as np
@@ -7,6 +8,7 @@ import pytest
 import torch
 
 from agentes import DQN, CicloFixo, MaiorFila, QLearning, calcular_epsilon_linear, chave_estado
+from experimentos import executar_episodio
 from simulador import (
     ACAO_MANTER,
     ACAO_TROCAR,
@@ -495,4 +497,54 @@ def test_controladores_e_q_learning_completam_episodio():
             chegadas_referencia = chegadas
         else:
             assert chegadas == chegadas_referencia
+
+
+@pytest.mark.parametrize("tipo_agente", [QLearning, DQN], ids=["q_learning", "dqn"])
+def test_avaliacao_completa_preserva_o_estado_de_treino(tipo_agente, monkeypatch):
+    agente = tipo_agente(total_passos_treino=641, seed=42)
+    env_treino = CruzamentoEnv("equilibrado", max_passos=641)
+    treino = executar_episodio(env_treino, agente, treino=True, seed=42)
+    assert treino["atualizacoes"] > 0
+    assert agente.passos_treino == 641
+
+    passos_antes = agente.passos_treino
+    epsilon_antes = agente.epsilon
+    rng_antes = agente.rng.bit_generator.state
+    if isinstance(agente, DQN):
+        online_antes = deepcopy(agente.rede_online.state_dict())
+        alvo_antes = deepcopy(agente.rede_alvo.state_dict())
+        memoria_antes = deepcopy(list(agente.memoria))
+        otimizador_antes = deepcopy(agente.otimizador.state_dict())
+    else:
+        tabela_antes = deepcopy(agente.tabela_q)
+
+    def falhar_em_atualizacao(*args, **kwargs):
+        pytest.fail("O executor chamou atualizar() durante a avaliação.")
+
+    monkeypatch.setattr(agente, "atualizar", falhar_em_atualizacao)
+    env_avaliacao = CruzamentoEnv("equilibrado")
+    avaliacao = executar_episodio(env_avaliacao, agente, treino=False, seed=1000)
+
+    assert avaliacao["passos"] == 600
+    assert avaliacao["truncated"] is True
+    assert avaliacao["terminated"] is False
+    assert avaliacao["atualizacoes"] == 0
+    assert avaliacao["retorno"] == -avaliacao["espera_acumulada"]
+    assert np.isfinite(avaliacao["duracao_segundos"])
+    assert avaliacao["duracao_segundos"] >= 0
+
+    assert agente.passos_treino == passos_antes
+    assert agente.epsilon == epsilon_antes
+    assert agente.rng.bit_generator.state == rng_antes
+    if isinstance(agente, DQN):
+        torch.testing.assert_close(agente.rede_online.state_dict(), online_antes, rtol=0, atol=0)
+        torch.testing.assert_close(agente.rede_alvo.state_dict(), alvo_antes, rtol=0, atol=0)
+        for antes, depois in zip(memoria_antes, agente.memoria, strict=True):
+            np.testing.assert_array_equal(depois[0], antes[0])
+            np.testing.assert_array_equal(depois[3], antes[3])
+            assert depois[1:3] == antes[1:3]
+            assert depois[4:] == antes[4:]
+        torch.testing.assert_close(agente.otimizador.state_dict(), otimizador_antes, rtol=0, atol=0)
+    else:
+        assert agente.tabela_q == tabela_antes
 

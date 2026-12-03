@@ -13,6 +13,20 @@ python -m pip install -r requirements.txt
 pytest -q testes.py
 ```
 
+## Piloto em CPU
+
+Com a `.venv` ativa, rode na raiz do repositório.
+
+```sh
+python experimentos.py --piloto
+```
+
+O comando treina Q-learning e DQN por dez episódios de 600 passos no cenário equilibrado. Cada agente começa com a semente `42` e usa o mesmo horizonte de `epsilon` da execução principal, de 120.000 passos. O primeiro episódio de cada série também usa a semente `42` para o tráfego, cuja sequência continua nos episódios seguintes.
+
+O comando grava tempos em segundos, versões, métricas por episódio e contagens de atualização em `resultados/piloto.json`. Cada execução substitui o registro pela rodada concluída mais recente.
+
+Os hiperparâmetros foram mantidos após o piloto. Para a execução principal, crie novas instâncias de Q-learning e DQN com a semente `42` para cada cenário.
+
 ## Como funciona a simulação
 
 O ambiente segue a API do Gymnasium para modelar um cruzamento com duas filas, norte-sul e leste-oeste:

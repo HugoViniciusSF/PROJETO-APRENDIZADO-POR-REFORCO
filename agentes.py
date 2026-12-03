@@ -10,7 +10,7 @@ from simulador import ACAO_MANTER, ACAO_TROCAR, CENARIOS, VERDE_EW, VERDE_NS
 
 
 def chave_estado(obs):
-    """Converte a observação NumPy em tupla inteira para indexar a tabela Q."""
+    # Converte a observação NumPy em tupla inteira para indexar a tabela Q.
     return (int(obs[0]), int(obs[1]), int(obs[2]), int(obs[3]))
 
 
@@ -21,14 +21,14 @@ def calcular_epsilon_linear(
     epsilon_final=0.1,
     fracao_decaimento=0.8,
 ):
-    """Reduz epsilon linearmente nos primeiros 80% do treino e fixa o valor final."""
+    # Reduz epsilon linearmente nos primeiros 80% do treino e fixa o valor final.
     passos_decaimento = max(int(total_passos * fracao_decaimento), 1)
     progresso = min(1.0, passo / passos_decaimento)
     return float(epsilon_inicial + progresso * (epsilon_final - epsilon_inicial))
 
 
 class CicloFixo:
-    """Alterna as direções usando tempos fixos de verde definidos por cenário."""
+    # Alterna as direções usando tempos fixos de verde definidos por cenário.
 
     def __init__(self, cenario="equilibrado", verde_ns=None, verde_ew=None):
         if cenario not in CENARIOS:
@@ -51,7 +51,7 @@ class CicloFixo:
 
 
 class MaiorFila:
-    """Pede troca quando a fila no vermelho supera a fila no verde."""
+    # Pede troca quando a fila no vermelho supera a fila no verde.
 
     def escolher_acao(self, obs, avaliar=True):
         q_ns = int(obs[0])
@@ -66,7 +66,7 @@ class MaiorFila:
 
 
 class QLearning:
-    """Agente Q-learning tabular com tabela esparsa e política epsilon-greedy."""
+    # Agente Q-learning tabular com tabela esparsa e política epsilon-greedy.
 
     def __init__(
         self,
@@ -128,7 +128,7 @@ class QLearning:
         return float(erro_td)
 
     def salvar(self, caminho):
-        """Salva os parâmetros e a tabela Q aprendida em JSON."""
+        # Salva os parâmetros e a tabela Q aprendida em JSON.
         dados = {
             "alpha": self.alpha,
             "gamma": self.gamma,
@@ -147,7 +147,7 @@ class QLearning:
 
     @classmethod
     def carregar(cls, caminho, seed=42):
-        """Carrega uma tabela Q salva em JSON para uso em avaliação."""
+        # Carrega uma tabela Q salva em JSON para uso em avaliação.
         with open(caminho, "r", encoding="utf-8") as arquivo:
             dados = json.load(arquivo)
 
@@ -170,7 +170,7 @@ class QLearning:
 
 
 class DQN:
-    """Agente DQN em CPU com memória de repetição e atualização suave da rede alvo."""
+    # Agente DQN em CPU com memória de repetição e atualização suave da rede alvo.
 
     def __init__(self, total_passos_treino=120000, seed=42):
         self.total_passos_treino = int(total_passos_treino)
@@ -202,7 +202,7 @@ class DQN:
             return int(self.rede_online(estado).argmax().item())
 
     def atualizar(self, obs, acao, recompensa, prox_obs, terminated, truncated=False):
-        """Guarda a transição e devolve a perda após cada passo de otimização."""
+        # Guarda a transição e devolve a perda após cada passo de otimização.
         if self._somente_avaliacao:
             raise RuntimeError("A política carregada é somente para avaliação.")
 
@@ -256,12 +256,12 @@ class DQN:
         return perda.item()
 
     def salvar(self, caminho):
-        """Salva os pesos da política aprendida para avaliação."""
+        # Salva os pesos da política aprendida para avaliação.
         torch.save(self.rede_online.state_dict(), caminho)
 
     @classmethod
     def carregar(cls, caminho):
-        #Carrega os pesos em CPU e disponibiliza a política somente para avaliação.
+        # Carrega os pesos em CPU e disponibiliza a política somente para avaliação.
         pesos = torch.load(caminho, map_location="cpu", weights_only=True)
         agente = cls()
         agente.rede_online.load_state_dict(pesos)

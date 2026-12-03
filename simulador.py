@@ -27,11 +27,10 @@ CENARIOS = {
 
 
 class CruzamentoEnv(gym.Env):
-    """Ambiente Gymnasium de um cruzamento com duas filas (NS e EW).
-
-    Observação: vetor int64 [q_ns, q_ew, fase, tempo_na_fase].
-    Ações: 0 = pedir manutenção da fase, 1 = pedir troca.
-    """
+    # Ambiente Gymnasium de um cruzamento com duas filas (NS e EW).
+    #
+    # Observação: vetor int64 [q_ns, q_ew, fase, tempo_na_fase].
+    # Ações: 0 = pedir manutenção da fase, 1 = pedir troca.
 
     metadata = {"render_modes": []}
 
@@ -95,7 +94,7 @@ class CruzamentoEnv(gym.Env):
         return np.array([self.q_ns, self.q_ew, self.fase, self.tempo_na_fase], dtype=np.int64)
 
     def sinal_atual(self):
-        """Retorna o aspecto visível do semáforo (verde, amarelo ou vermelho geral)."""
+        # Retorna o aspecto visível do semáforo (verde, amarelo ou vermelho geral).
         if self.fase == VERDE_NS:
             return "verde_ns"
         if self.fase == VERDE_EW:
@@ -105,7 +104,7 @@ class CruzamentoEnv(gym.Env):
         return "vermelho_geral"
 
     def resumo_episodio(self):
-        """Retorna as métricas acumuladas do episódio."""
+        # Retorna as métricas acumuladas do episódio.
         divisor = max(self.passo_atual, 1)
         return {
             "cenario": self.cenario,
