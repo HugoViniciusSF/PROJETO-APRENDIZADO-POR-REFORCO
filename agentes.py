@@ -9,6 +9,13 @@ from torch import nn
 from simulador import ACAO_MANTER, ACAO_TROCAR, CENARIOS, VERDE_EW, VERDE_NS
 
 
+EPSILON_INICIAL = 1.0
+EPSILON_FINAL = 0.1
+FRACAO_DECAIMENTO_EPSILON = 0.8
+DQN_INICIO_ATUALIZACOES = 640
+DQN_TAMANHO_LOTE = 64
+
+
 def chave_estado(obs):
     # Converte a observação NumPy em tupla inteira para indexar a tabela Q.
     return (int(obs[0]), int(obs[1]), int(obs[2]), int(obs[3]))
@@ -17,9 +24,9 @@ def chave_estado(obs):
 def calcular_epsilon_linear(
     passo,
     total_passos,
-    epsilon_inicial=1.0,
-    epsilon_final=0.1,
-    fracao_decaimento=0.8,
+    epsilon_inicial=EPSILON_INICIAL,
+    epsilon_final=EPSILON_FINAL,
+    fracao_decaimento=FRACAO_DECAIMENTO_EPSILON,
 ):
     # Reduz epsilon linearmente nos primeiros 80% do treino e fixa o valor final.
     passos_decaimento = max(int(total_passos * fracao_decaimento), 1)
@@ -72,8 +79,8 @@ class QLearning:
         self,
         alpha=0.1,
         gamma=0.99,
-        epsilon_inicial=1.0,
-        epsilon_final=0.1,
+        epsilon_inicial=EPSILON_INICIAL,
+        epsilon_final=EPSILON_FINAL,
         total_passos_treino=120000,
         seed=42,
     ):
@@ -175,7 +182,7 @@ class DQN:
     def __init__(self, total_passos_treino=120000, seed=42):
         self.total_passos_treino = int(total_passos_treino)
         self.passos_treino = 0
-        self.epsilon = 1.0
+        self.epsilon = EPSILON_INICIAL
         self.gamma = 0.99
         self.tau = 0.01
         self.rng = np.random.default_rng(int(seed))
@@ -221,12 +228,12 @@ class DQN:
         self.passos_treino += 1
         self.epsilon = calcular_epsilon_linear(self.passos_treino, self.total_passos_treino)
 
-        if self.passos_treino < 640:
+        if self.passos_treino < DQN_INICIO_ATUALIZACOES:
             return None
         return self._treinar_lote()
 
     def _treinar_lote(self):
-        indices = self.rng.choice(len(self.memoria), size=64, replace=False)
+        indices = self.rng.choice(len(self.memoria), size=DQN_TAMANHO_LOTE, replace=False)
         lote = [self.memoria[indice] for indice in indices]
         obs, acoes, recompensas, prox_obs, terminados, _ = zip(*lote)
 

@@ -1,6 +1,6 @@
 # Semáforo Adaptativo com Q-learning e DQN
 
-Projeto para avaliar se agentes de aprendizado por reforço (Q-learning tabular e DQN) reduzem as filas e o tempo de espera em um cruzamento semaforizado frente a dois controladores tradicionais: ciclo fixo ajustado e maior fila.
+Projeto para avaliar se agentes de aprendizado por reforço (Q-learning tabular e DQN) reduzem as filas e o tempo de espera em um cruzamento semaforizado em comparação com o ciclo fixo e a regra da maior fila.
 
 ## Ambiente e testes
 
@@ -12,6 +12,26 @@ source .venv/bin/activate
 python -m pip install -r requirements.txt
 pytest -q testes.py
 ```
+
+## Execução dos experimentos em CPU
+
+Na raiz do repositório, rode o comando abaixo após instalar as dependências.
+
+```sh
+.venv/bin/python experimentos.py
+```
+
+O comando treina Q-learning e DQN do zero em cada um dos três cenários. Cada combinação usa a semente `42` e 200 episódios de 600 passos. O primeiro episódio inicializa o gerador de tráfego com a semente `42`, e a sequência continua nos demais. Os seis treinamentos somam 720.000 passos.
+
+Cada cenário é avaliado com quatro controladores e as sementes `1000` a `1019`. A mesma semente produz as mesmas chegadas, passo a passo, para os quatro controladores de um cenário. Q-learning e DQN usam os modelos finais salvos, com exploração e atualizações desativadas.
+
+O desvio padrão populacional (`ddof=0`) mede a dispersão entre os vinte episódios de tráfego de cada avaliação. Cada combinação de algoritmo e cenário tem um único treinamento.
+
+- `resultados/resultados.json` contém configurações, versões, métricas por episódio e resumos da avaliação. As métricas incluem espera acumulada, filas médias e finais por direção, veículos atendidos e retorno.
+- `resultados/modelos/` contém os seis modelos finais usados na avaliação.
+- `resultados/curvas_treino.png` mostra o retorno por episódio de treino.
+- `resultados/espera_avaliacao.png` compara a espera acumulada média na avaliação, com barras de desvio padrão.
+- `resultados/trajetorias_1000.json` contém as 12 trajetórias para a semente `1000`, escolhida no protocolo antes de observar os resultados.
 
 ## Piloto em CPU
 
@@ -25,7 +45,7 @@ O comando treina Q-learning e DQN por dez episódios de 600 passos no cenário e
 
 O comando grava tempos em segundos, versões, métricas por episódio e contagens de atualização em `resultados/piloto.json`. Cada execução substitui o registro pela rodada concluída mais recente.
 
-Os hiperparâmetros foram mantidos após o piloto. Para a execução principal, crie novas instâncias de Q-learning e DQN com a semente `42` para cada cenário.
+Os hiperparâmetros foram mantidos após o piloto.
 
 ## Como funciona a simulação
 
@@ -49,7 +69,7 @@ Os testes cobrem três cenários com chegadas independentes de veículos por seg
 
 ## Métodos comparados
 
-- **Ciclo fixo ajustado:** testa combinações de verde entre 5 e 30 segundos na validação e fixa a melhor por cenário.
+- **Ciclo fixo** usa verdes norte-sul/leste-oeste de 15/15 segundos no cenário equilibrado, 25/10 no predomínio norte-sul e 10/25 no predomínio leste-oeste.
 - **Maior fila:** troca a fase sempre que a fila no vermelho supera a do verde dentro dos limites de tempo.
 - **Q-learning:** versão tabular esparsa sobre o estado exato.
 - **DQN:** rede neural em PyTorch com replay buffer e rede-alvo separada.
@@ -61,7 +81,8 @@ Os testes cobrem três cenários com chegadas independentes de veículos por seg
 ├── requirements.txt
 ├── simulador.py        # Ambiente Gymnasium, cenários e métricas
 ├── agentes.py          # Ciclo fixo, maior fila, Q-learning e DQN
-├── experimentos.py     # Treino, validação, teste, gráficos e exportação
+├── experimentos.py     # Treino, avaliação e exportação
+├── graficos.py         # Curvas de treino e comparação da espera
 ├── testes.py           # Testes automatizados do simulador e agentes
 ├── resultados/         # Dados consolidados, modelos e gráficos
 ├── painel/             # Painel offline em HTML, CSS e JavaScript
