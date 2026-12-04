@@ -1,0 +1,156 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Semáforo adaptativo · Comparação de controladores</title>
+    <link rel="stylesheet" href="painel.css">
+    <script src="dados.js" defer></script>
+    <script src="painel.js" defer></script>
+</head>
+<body>
+    <main class="pagina">
+        <header class="cabecalho">
+            <h1>Semáforo adaptativo</h1>
+            <p class="semente">Semente <span id="semente">1000</span></p>
+        </header>
+        <noscript><p class="aviso">Ative o JavaScript para reproduzir os registros do experimento.</p></noscript>
+        <p class="aviso" id="erro-dados" role="alert" hidden></p>
+
+        <div id="interface">
+            <section class="reprodutor" aria-label="Reprodução do episódio">
+                <div class="seletores">
+                    <label>
+                        Cenário de tráfego
+                        <select id="cenario">
+                            <option value="equilibrado">Equilibrado</option>
+                            <option value="predominio_ns">Predomínio norte–sul</option>
+                            <option value="predominio_ew">Predomínio leste–oeste</option>
+                        </select>
+                    </label>
+                    <label>
+                        Controlador A
+                        <select id="controlador-esquerdo">
+                            <option value="ciclo_fixo">Ciclo fixo</option>
+                            <option value="maior_fila">Maior fila</option>
+                            <option value="q_learning">Q-learning</option>
+                            <option value="dqn">DQN</option>
+                        </select>
+                    </label>
+                    <label>
+                        Controlador B
+                        <select id="controlador-direito">
+                            <option value="ciclo_fixo">Ciclo fixo</option>
+                            <option value="maior_fila">Maior fila</option>
+                            <option value="q_learning">Q-learning</option>
+                            <option value="dqn" selected>DQN</option>
+                        </select>
+                    </label>
+                </div>
+                <div class="transporte">
+                    <div class="acoes" role="group" aria-label="Controles de reprodução">
+                        <button class="primario" type="button" id="reproduzir">Reproduzir</button>
+                        <button class="secundario" type="button" id="reiniciar">Reiniciar</button>
+                    </div>
+                    <div class="acoes acoes-passos" role="group" aria-label="Navegação por passos">
+                        <button type="button" id="passo-anterior" disabled>Passo anterior</button>
+                        <button type="button" id="proximo-passo">Próximo passo</button>
+                    </div>
+                    <label class="seletor-velocidade">
+                        Velocidade
+                        <select id="velocidade">
+                            <option value="10" selected>10×</option>
+                            <option value="1">1×</option>
+                        </select>
+                    </label>
+                    <div class="cronologia">
+                        <div class="linha-tempo">
+                            <span class="tempo" aria-label="Tempo simulado">
+                                <strong id="passo-atual">00:00</strong> / <span id="passo-total">10:00</span>
+                            </span>
+                            <span class="estado-reproducao" id="estado-reproducao" role="status" data-estado="pronto">Pronto</span>
+                        </div>
+                        <progress id="progresso" aria-label="Progresso do episódio" max="600" value="0"></progress>
+                    </div>
+                </div>
+            </section>
+
+            <section class="trafego" aria-label="Chegadas compartilhadas">
+                <h2>Chegadas compartilhadas</h2>
+                <dl class="chegadas">
+                    <div><dt>Norte–sul</dt><dd id="chegadas-ns">0</dd></div>
+                    <div><dt>Leste–oeste</dt><dd id="chegadas-ew">0</dd></div>
+                </dl>
+            </section>
+
+            <section class="paineis" aria-label="Comparação dos controladores">
+                <article class="controlador" data-painel="esquerdo" aria-label="Controlador A"></article>
+                <article class="controlador" data-painel="direito" aria-label="Controlador B"></article>
+            </section>
+            <p class="legenda-cruzamento">A linha colorida mostra o trajeto do carro que passou neste passo. O número com + indica quantos carros da fila ficaram fora do desenho.</p>
+        </div>
+    </main>
+
+    <template id="modelo-controlador">
+        <h2 data-campo="nome"></h2>
+        <dl class="metricas">
+            <div class="metrica eixo-ns">
+                <dt>Fila norte–sul</dt>
+                <dd class="valor" data-campo="fila-ns">0</dd>
+                <dd class="sinal-texto" data-campo="sinal-ns" data-estado="verde">Verde</dd>
+            </div>
+            <div class="metrica eixo-ew">
+                <dt>Fila leste–oeste</dt>
+                <dd class="valor" data-campo="fila-ew">0</dd>
+                <dd class="sinal-texto" data-campo="sinal-ew" data-estado="vermelho">Vermelho</dd>
+            </div>
+            <div class="metrica espera">
+                <dt>Espera acumulada</dt>
+                <dd class="valor" data-campo="espera">0</dd>
+                <dd class="unidade">veículo-segundos</dd>
+            </div>
+        </dl>
+        <div class="cruzamento" aria-hidden="true">
+            <div class="via via-ns"></div>
+            <div class="via via-ew"></div>
+            <div class="area-central"></div>
+            <span class="faixa-pedestres faixa-norte"></span>
+            <span class="faixa-pedestres faixa-sul"></span>
+            <span class="faixa-pedestres faixa-oeste"></span>
+            <span class="faixa-pedestres faixa-leste"></span>
+            <span class="seta-via seta-sul">↓</span>
+            <span class="seta-via seta-oeste">←</span>
+
+            <div class="semaforo-conjunto semaforo-ns eixo-ns">
+                <span class="semaforo" data-sinal="ns" data-estado="verde">
+                    <i class="lampada lampada-vermelha"></i>
+                    <i class="lampada lampada-amarela"></i>
+                    <i class="lampada lampada-verde"></i>
+                </span>
+                <span class="placa-eixo">N–S</span>
+            </div>
+            <div class="semaforo-conjunto semaforo-ew eixo-ew">
+                <span class="semaforo" data-sinal="ew" data-estado="vermelho">
+                    <i class="lampada lampada-vermelha"></i>
+                    <i class="lampada lampada-amarela"></i>
+                    <i class="lampada lampada-verde"></i>
+                </span>
+                <span class="placa-eixo">L–O</span>
+            </div>
+
+            <div class="fila-visual fila-ns eixo-ns" data-veiculos="ns"></div>
+            <div class="fila-visual fila-ew eixo-ew" data-veiculos="ew"></div>
+            <span class="excedente excedente-ns" data-excedente="ns" hidden></span>
+            <span class="excedente excedente-ew" data-excedente="ew" hidden></span>
+            <div class="trajeto trajeto-ns eixo-ns" data-trajeto="ns" hidden>
+                <span class="rastro"></span>
+                <span class="carro carro-passando passando-ns" data-atendido="ns"></span>
+            </div>
+            <div class="trajeto trajeto-ew eixo-ew" data-trajeto="ew" hidden>
+                <span class="rastro"></span>
+                <span class="carro carro-passando passando-ew" data-atendido="ew"></span>
+            </div>
+        </div>
+    </template>
+</body>
+</html>

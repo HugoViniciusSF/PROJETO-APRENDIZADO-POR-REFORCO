@@ -33,6 +33,22 @@ O desvio padrão populacional (`ddof=0`) mede a dispersão entre os vinte episó
 - `resultados/espera_avaliacao.png` compara a espera acumulada média na avaliação, com barras de desvio padrão.
 - `resultados/trajetorias_1000.json` contém as 12 trajetórias para a semente `1000`, escolhida no protocolo antes de observar os resultados.
 
+## Demonstração offline
+
+Abra [`painel/index.html`](painel/index.html) diretamente no navegador. O painel lê os dados do episódio com semente `1000` em `painel/dados.js` e funciona offline, sem servidor.
+
+Selecione um dos três cenários e dois controladores diferentes. Os dois lados seguem o mesmo relógio e as mesmas chegadas de veículos. O painel exibe as filas por direção, a espera acumulada e os sinais com cores e símbolos a partir dos estados gravados.
+
+Use **Reproduzir**, **Pausar** e **Reiniciar** para controlar os dois lados juntos. **Passo anterior** e **Próximo passo** pausam a reprodução automática, se estiver ativa, e movem os dois lados um passo juntos. O episódio completo leva 1 minuto na velocidade padrão de **10×** e 10 minutos a **1×**.
+
+Quando um passo registra um veículo atendido, o carro parte da linha de retenção, atravessa o cruzamento e segue pela via de saída. O traço indica o percurso naquele passo. Use **1×** ou os botões de passo para acompanhar a travessia. Cada via desenha tantos veículos da fila quanto couberem no espaço disponível. Se houver veículos que não cabem, o indicador `+N` mostra quantos ficaram fora do desenho.
+
+Quando `resultados/trajetorias_1000.json` mudar, gere novamente `painel/dados.js` com este comando na raiz do repositório.
+
+```sh
+python3 gerar_dados_painel.py
+```
+
 ## Piloto em CPU
 
 Com a `.venv` ativa, rode na raiz do repositório.
@@ -83,6 +99,7 @@ Os testes cobrem três cenários com chegadas independentes de veículos por seg
 ├── agentes.py          # Ciclo fixo, maior fila, Q-learning e DQN
 ├── experimentos.py     # Treino, avaliação e exportação
 ├── graficos.py         # Curvas de treino e comparação da espera
+├── gerar_dados_painel.py # Dados de reprodução do painel
 ├── testes.py           # Testes automatizados do simulador e agentes
 ├── resultados/         # Dados consolidados, modelos e gráficos
 ├── painel/             # Painel offline em HTML, CSS e JavaScript
