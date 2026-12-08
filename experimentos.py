@@ -5,6 +5,7 @@ from hashlib import sha256
 from importlib.metadata import version
 from math import isfinite
 from pathlib import Path
+from shutil import copyfile
 from tempfile import TemporaryDirectory
 from time import perf_counter
 
@@ -15,9 +16,9 @@ from agentes import (
     DQN,
     DQN_INICIO_ATUALIZACOES,
     DQN_TAMANHO_LOTE,
-    EPSILON_FINAL,
     FRACAO_DECAIMENTO_EPSILON,
     CicloFixo,
+    ConfiguracaoDQN,
     MaiorFila,
     QLearning,
 )
@@ -34,8 +35,12 @@ from simulador import (
 
 SEMENTE_TREINO = 42
 EPISODIOS_TREINO = 200
-SEMENTES_AVALIACAO = tuple(range(1000, 1020))
+SEMENTES_VALIDACAO = tuple(range(2000, 2012))
+SEMENTES_AVALIACAO = tuple(range(4000, 4040))
 SEMENTE_TRAJETORIA = 1000
+PASTA_RESULTADOS = Path(__file__).resolve().parent / "resultados"
+CONFIGURACAO_DQN = ConfiguracaoDQN(gamma=0.95, double=True, dueling=True)
+REFERENCIAS_DQN = ("dqn_original", "double_dqn")
 DDOF_AVALIACAO = 0
 NOMES_CENARIOS = {
     "equilibrado": "Equilibrado",
@@ -129,6 +134,11 @@ def treinar_agente(env, agente, quantidade_episodios, seed):
     return episodios
 
 
+def criar_agente(classe, passos_treino, seed):
+    opcoes = {"configuracao": CONFIGURACAO_DQN} if classe is DQN else {}
+    return classe(total_passos_treino=passos_treino, seed=seed, **opcoes)
+
+
 def executar_piloto():
     # Treina agentes novos nos dez primeiros episódios do protocolo principal.
     cenario = "equilibrado"
@@ -141,7 +151,8 @@ def executar_piloto():
     for nome, classe, inicio_previsto in (("q_learning", QLearning, 1), ("dqn", DQN, DQN_INICIO_ATUALIZACOES)):
         inicio = perf_counter()
         env = CruzamentoEnv(cenario)
-        agente = classe(total_passos_treino=total_passos_treino, seed=seed)
+        agente = criar_agente(classe, total_passos_treino, seed)
+        parametros = hiperparametros_agente(agente)
         episodios = treinar_agente(env, agente, quantidade_episodios, seed)
 
         total_atualizacoes = sum(episodio["atualizacoes"] for episodio in episodios)
@@ -150,13 +161,15 @@ def executar_piloto():
             for indice, episodio in enumerate(episodios)
             if episodio["primeira_atualizacao_no_episodio"] is not None
         ), None)
-        atualizacoes_previstas = total_passos_piloto - inicio_previsto + 1
+        intervalo = parametros.get("intervalo_atualizacao", 1)
+        atualizacoes_previstas = (total_passos_piloto - inicio_previsto) // intervalo + 1
         if agente.passos_treino != total_passos_piloto:
             raise RuntimeError(f"{nome} deveria coletar {total_passos_piloto} passos no piloto.")
         if primeira_atualizacao != inicio_previsto or total_atualizacoes != atualizacoes_previstas:
-            raise RuntimeError(f"{nome} deveria atualizar do passo {inicio_previsto} ao {total_passos_piloto}.")
+            raise RuntimeError(f"{nome} não seguiu o intervalo de {intervalo} passo(s) no piloto.")
 
         agentes[nome] = {
+            "hiperparametros": parametros,
             "passos_treino": agente.passos_treino,
             "primeira_atualizacao": primeira_atualizacao,
             "atualizacoes": total_atualizacoes,
@@ -196,16 +209,23 @@ def hiperparametros_agente(agente):
     parametros = {
         "gamma": agente.gamma,
         "epsilon_inicial": agente.epsilon,
-        "epsilon_final": EPSILON_FINAL,
+        "epsilon_final": agente.epsilon_final,
         "fracao_decaimento_epsilon": FRACAO_DECAIMENTO_EPSILON,
     }
     if isinstance(agente, QLearning):
         return {**parametros, "alpha": agente.alpha}
+    lineares = [camada for camada in agente.rede_online.modules() if isinstance(camada, torch.nn.Linear)]
+    dueling = agente.configuracao is not None and agente.configuracao.dueling
     return {
         **parametros,
-        "camadas_lineares": [camada.out_features for camada in agente.rede_online if isinstance(camada, torch.nn.Linear)],
-        "entradas": agente.rede_online[0].in_features,
-        "ativacao_oculta": type(agente.rede_online[1]).__name__,
+        "fracao_decaimento_epsilon": agente.fracao_decaimento_epsilon,
+        "double": agente.configuracao is not None and agente.configuracao.double,
+        "dueling": dueling,
+        "estado_relativo": agente.configuracao is not None,
+        "acao_canonica_sem_escolha": agente.configuracao is not None,
+        "camadas_lineares": [camada.out_features for camada in lineares],
+        "entradas": lineares[0].in_features,
+        "ativacao_oculta": "ReLU",
         "otimizador": type(agente.otimizador).__name__,
         "taxa_aprendizado": agente.otimizador.param_groups[0]["lr"],
         "perda": "MSE",
@@ -213,6 +233,7 @@ def hiperparametros_agente(agente):
         "capacidade_memoria": agente.memoria.maxlen,
         "tamanho_lote": DQN_TAMANHO_LOTE,
         "primeiro_passo_atualizacao": DQN_INICIO_ATUALIZACOES,
+        "intervalo_atualizacao": agente.intervalo_atualizacao,
     }
 
 
@@ -229,7 +250,7 @@ def treinar_modelos(destino):
         for nome, (classe, extensao) in AGENTES_TREINAVEIS.items():
             print(f"Treinando {nome} em {cenario} ({EPISODIOS_TREINO} episódios).", flush=True)
             env = CruzamentoEnv(cenario)
-            agente = classe(total_passos_treino=passos_por_treino, seed=SEMENTE_TREINO)
+            agente = criar_agente(classe, passos_por_treino, SEMENTE_TREINO)
             hiperparametros[nome] = hiperparametros_agente(agente)
             episodios = treinar_agente(env, agente, EPISODIOS_TREINO, SEMENTE_TREINO)
             if agente.passos_treino != passos_por_treino:
@@ -238,49 +259,65 @@ def treinar_modelos(destino):
             caminho = f"modelos/{cenario}_{nome}{extensao}"
             agente.salvar(destino / caminho)
             modelos[cenario][nome] = caminho
+        for nome in REFERENCIAS_DQN:
+            caminho = f"modelos/{cenario}_{nome}.pt"
+            copyfile(PASTA_RESULTADOS / caminho, destino / caminho)
+            modelos[cenario][nome] = caminho
 
     return treino, modelos, hiperparametros
 
 
 def avaliar_controladores(destino, modelos):
     avaliacao = {}
+    validacao = {}
     trajetorias = {}
     for cenario, caminhos in modelos.items():
-        print(f"Avaliando os quatro controladores em {cenario}.", flush=True)
+        print(f"Validando e avaliando os controladores em {cenario}.", flush=True)
         controladores = {
             "ciclo_fixo": CicloFixo(cenario),
             "maior_fila": MaiorFila(),
             **{nome: classe.carregar(destino / caminhos[nome]) for nome, (classe, _) in AGENTES_TREINAVEIS.items()},
         }
-        env = CruzamentoEnv(cenario)
-        avaliacao[cenario] = {nome: [] for nome in controladores}
-        trajetorias[cenario] = {}
+        comparativos = {
+            **controladores,
+            **{nome: DQN.carregar(destino / caminhos[nome]) for nome in REFERENCIAS_DQN},
+        }
+        trajeto = {}
+        avaliar_em_sementes(cenario, controladores, (SEMENTE_TRAJETORIA,), trajetorias=trajeto)
+        trajetorias[cenario] = trajeto
+        validacao[cenario] = avaliar_em_sementes(cenario, comparativos, SEMENTES_VALIDACAO)
+        avaliacao[cenario] = avaliar_em_sementes(cenario, comparativos, SEMENTES_AVALIACAO)
 
-        for numero, semente in enumerate(SEMENTES_AVALIACAO, start=1):
-            trafego_referencia = None
-            for nome, controlador in controladores.items():
-                chegadas = bytearray()
-                trajetoria = {} if semente == SEMENTE_TRAJETORIA else None
-                episodio = executar_episodio(
-                    env, controlador, seed=semente, chegadas=chegadas, trajetoria=trajetoria
-                )
-                verificar_horizonte(episodio)
-                trafego = (episodio["fase_inicial"], chegadas)
-                if trafego_referencia is None:
-                    trafego_referencia = trafego
-                elif trafego != trafego_referencia:
-                    raise RuntimeError(f"Tráfego diferente para {nome} em {cenario}, semente {semente}.")
+    return validacao, avaliacao, trajetorias
 
-                avaliacao[cenario][nome].append(adicionar_total_atendido({
-                    "episodio": numero,
-                    "semente": semente,
-                    "sha256_chegadas": sha256(chegadas).hexdigest(),
-                    **episodio,
-                }))
-                if trajetoria is not None:
-                    trajetorias[cenario][nome] = trajetoria
 
-    return avaliacao, trajetorias
+def avaliar_em_sementes(cenario, controladores, sementes, *, trajetorias=None):
+    env = CruzamentoEnv(cenario)
+    avaliacao = {nome: [] for nome in controladores}
+    for numero, semente in enumerate(sementes, start=1):
+        trafego_referencia = None
+        for nome, controlador in controladores.items():
+            chegadas = bytearray()
+            trajetoria = {} if trajetorias is not None else None
+            episodio = executar_episodio(
+                env, controlador, seed=semente, chegadas=chegadas, trajetoria=trajetoria
+            )
+            verificar_horizonte(episodio)
+            trafego = (episodio["fase_inicial"], chegadas)
+            if trafego_referencia is None:
+                trafego_referencia = trafego
+            elif trafego != trafego_referencia:
+                raise RuntimeError(f"Tráfego diferente para {nome} em {cenario}, semente {semente}.")
+
+            avaliacao[nome].append(adicionar_total_atendido({
+                "episodio": numero,
+                "semente": semente,
+                "sha256_chegadas": sha256(chegadas).hexdigest(),
+                **episodio,
+            }))
+            if trajetorias is not None:
+                trajetorias[nome] = trajetoria
+    return avaliacao
 
 
 def resumir_avaliacao(avaliacao):
@@ -312,7 +349,7 @@ def executar_principal(destino):
     with TemporaryDirectory(prefix=".experimentos-", dir=destino) as pasta:
         temporario = Path(pasta)
         treino, modelos, hiperparametros = treinar_modelos(temporario)
-        avaliacao, trajetorias = avaliar_controladores(temporario, modelos)
+        validacao, avaliacao, trajetorias = avaliar_controladores(temporario, modelos)
         resumos = resumir_avaliacao(avaliacao)
         configuracao = {
             "semente_treino": SEMENTE_TREINO,
@@ -325,6 +362,7 @@ def executar_principal(destino):
                 for episodios in agentes.values()
                 for episodio in episodios
             ),
+            "sementes_validacao": SEMENTES_VALIDACAO,
             "sementes_avaliacao": SEMENTES_AVALIACAO,
             "semente_trajetoria": SEMENTE_TRAJETORIA,
             "ddof_avaliacao": DDOF_AVALIACAO,
@@ -357,12 +395,17 @@ def executar_principal(destino):
                 **{biblioteca: version(biblioteca) for biblioteca in ("gymnasium", "numpy", "torch", "matplotlib")},
             },
             "treino": treino,
+            "validacao": validacao,
             "avaliacao": avaliacao,
             "resumos": resumos,
             "modelos": modelos,
         })
-        gravar_json(temporario / "trajetorias_1000.json", {"semente": SEMENTE_TRAJETORIA, "cenarios": trajetorias})
-        gerar_graficos(temporario, NOMES_CENARIOS, treino, resumos)
+        gravar_json(temporario / "trajetorias_1000.json", {
+            "semente": SEMENTE_TRAJETORIA,
+            "modelo_dqn": "dueling_double_dqn",
+            "cenarios": trajetorias,
+        })
+        gerar_graficos(temporario, NOMES_CENARIOS, treino, resumos, len(SEMENTES_AVALIACAO))
 
         # Publica os artefatos depois de gerar o conjunto inteiro, com o registro por último.
         (destino / "modelos").mkdir(exist_ok=True)
@@ -377,13 +420,14 @@ def executar_principal(destino):
 def main():
     parser = argparse.ArgumentParser(description="Executa experimentos do cruzamento semaforizado.")
     parser.add_argument("--piloto", action="store_true", help="Roda o piloto de Q-learning e DQN em CPU.")
-    pasta_resultados = Path(__file__).resolve().parent / "resultados"
+    # O treinamento usa lotes pequenos em CPU.
+    torch.set_num_threads(1)
     if not parser.parse_args().piloto:
-        executar_principal(pasta_resultados)
+        executar_principal(PASTA_RESULTADOS)
         return
 
     registro = json.dumps(executar_piloto(), indent=2, ensure_ascii=False, allow_nan=False)
-    destino = pasta_resultados / "piloto.json"
+    destino = PASTA_RESULTADOS / "piloto.json"
     destino.parent.mkdir(exist_ok=True)
 
     # Substitui o registro anterior somente depois de escrever o novo por inteiro.

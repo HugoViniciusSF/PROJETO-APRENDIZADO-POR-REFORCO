@@ -7,7 +7,16 @@ import numpy as np
 import pytest
 import torch
 
-from agentes import DQN, CicloFixo, MaiorFila, QLearning, calcular_epsilon_linear, chave_estado
+from agentes import (
+    DQN,
+    DQN_INICIO_ATUALIZACOES,
+    CicloFixo,
+    ConfiguracaoDQN,
+    MaiorFila,
+    QLearning,
+    calcular_epsilon_linear,
+    chave_estado,
+)
 from experimentos import executar_episodio
 from simulador import (
     ACAO_MANTER,
@@ -16,6 +25,8 @@ from simulador import (
     TRANSICAO_EW_PARA_NS,
     TRANSICAO_NS_PARA_EW,
     VERDE_EW,
+    VERDE_MAX,
+    VERDE_MIN,
     VERDE_NS,
     CruzamentoEnv,
 )
@@ -465,6 +476,116 @@ def test_dqn_treina_no_simulador_e_recarrega_para_avaliacao(tmp_path):
     assert not politica.memoria
     for nome, peso in politica.rede_online.state_dict().items():
         torch.testing.assert_close(peso, pesos[nome])
+
+
+def test_dqn_ajustado_restringe_pedidos_equivalentes_e_codifica_as_filas():
+    agente = DQN(configuracao=ConfiguracaoDQN(gamma=0.95, double=True))
+    with torch.no_grad():
+        agente.rede_online[-1].weight.zero_()
+        agente.rede_online[-1].bias.copy_(torch.tensor([1.0, 5.0]))
+
+    estados_sem_escolha = (
+        (VERDE_NS, VERDE_MIN - 1),
+        (VERDE_EW, VERDE_MAX),
+        (TRANSICAO_NS_PARA_EW, 1),
+        (TRANSICAO_EW_PARA_NS, 3),
+    )
+    for fase, tempo in estados_sem_escolha:
+        estado = np.array([2, 7, fase, tempo], dtype=np.int64)
+        assert agente.escolher_acao(estado, avaliar=True) == ACAO_MANTER
+        for _ in range(8):
+            assert agente.escolher_acao(estado, avaliar=False) == ACAO_MANTER
+
+    env = CruzamentoEnv(max_passos=1)
+    estado, _ = env.reset(seed=1000)
+    sucessor, recompensa, terminou, truncou, _ = env.step(ACAO_TROCAR)
+    agente.atualizar(estado, ACAO_TROCAR, recompensa, sucessor, terminou, truncou)
+    assert agente.memoria[0][1] == ACAO_MANTER
+
+    entradas = []
+    with agente.rede_online.register_forward_pre_hook(
+        lambda _, argumentos: entradas.append(argumentos[0].detach().flatten())
+    ):
+        for fase, tempo in ((VERDE_NS, VERDE_MIN), (VERDE_EW, VERDE_MAX - 1)):
+            estado = np.array([2, 7, fase, tempo], dtype=np.int64)
+            assert agente.escolher_acao(estado, avaliar=True) == ACAO_TROCAR
+
+    torch.testing.assert_close(entradas[0], torch.tensor([0.2, 0.7, 0.0, VERDE_MIN / 30, 0.0]))
+    torch.testing.assert_close(entradas[1], torch.tensor([0.7, 0.2, 0.0, (VERDE_MAX - 1) / 30, 1.0]))
+
+
+@pytest.mark.parametrize(
+    "fase_sucessora,tempo_sucessor,valor_futuro",
+    [(VERDE_EW, VERDE_MIN, 2.0), (TRANSICAO_NS_PARA_EW, 1, 7.0)],
+    ids=["selecao-online", "acao-canonica"],
+)
+def test_dqn_ajustado_seleciona_na_online_e_avalia_na_alvo(fase_sucessora, tempo_sucessor, valor_futuro):
+    agente = DQN(configuracao=ConfiguracaoDQN(gamma=0.95, double=True))
+    with torch.no_grad():
+        agente.rede_online[-1].weight.zero_()
+        agente.rede_online[-1].bias.copy_(torch.tensor([1.0, 5.0]))
+        agente.rede_alvo[-1].weight.zero_()
+        agente.rede_alvo[-1].bias.copy_(torch.tensor([7.0, 2.0]))
+
+    estado = np.array([2, 1, VERDE_NS, VERDE_MIN], dtype=np.int64)
+    sucessor = np.array([1, 1, fase_sucessora, tempo_sucessor], dtype=np.int64)
+    for _ in range(DQN_INICIO_ATUALIZACOES):
+        perda = agente.atualizar(estado, ACAO_TROCAR, -4.0, sucessor, terminated=False, truncated=True)
+
+    alvo = -4.0 + 0.95 * valor_futuro
+    assert perda == pytest.approx((5.0 - alvo) ** 2)
+
+
+def test_dqn_ajustado_recarrega_configuracao_e_preserva_leitura_do_checkpoint_legado(tmp_path):
+    configuracao = ConfiguracaoDQN(gamma=0.95, double=True)
+    ajustado = DQN(configuracao=configuracao)
+    with torch.no_grad():
+        ajustado.rede_online[-1].weight.zero_()
+        ajustado.rede_online[-1].bias.copy_(torch.tensor([1.0, 5.0]))
+
+    caminho_ajustado = tmp_path / "ajustado.pt"
+    ajustado.salvar(caminho_ajustado)
+    politica = DQN.carregar(caminho_ajustado)
+    assert politica.configuracao == configuracao
+    estado = np.array([2, 7, VERDE_EW, VERDE_MIN], dtype=np.int64)
+    assert politica.escolher_acao(estado) == ACAO_TROCAR
+    estado[3] = VERDE_MIN - 1
+    assert politica.escolher_acao(estado) == ACAO_MANTER
+
+    legado = DQN()
+    with torch.no_grad():
+        legado.rede_online[-1].weight.zero_()
+        legado.rede_online[-1].bias.copy_(torch.tensor([1.0, 5.0]))
+    caminho_legado = tmp_path / "legado.pt"
+    torch.save(legado.rede_online.state_dict(), caminho_legado)
+    assert DQN.carregar(caminho_legado).escolher_acao(estado) == ACAO_TROCAR
+
+
+def test_dueling_centraliza_vantagens_e_recarrega_a_politica(tmp_path):
+    configuracao = ConfiguracaoDQN(dueling=True)
+    agente = DQN(configuracao=configuracao)
+    estado = np.array([2, 7, VERDE_EW, VERDE_MIN], dtype=np.int64)
+    sucessor = np.array([2, 7, TRANSICAO_EW_PARA_NS, 1], dtype=np.int64)
+    transicao = (estado, ACAO_TROCAR, -4.0, sucessor, False)
+
+    for _ in range(DQN_INICIO_ATUALIZACOES - 1):
+        assert agente.atualizar(*transicao) is None
+    assert np.isfinite(agente.atualizar(*transicao))
+    assert agente.atualizar(*transicao) is None
+    assert np.isfinite(agente.atualizar(*transicao))
+
+    with torch.no_grad():
+        agente.rede_online.valor.weight.zero_()
+        agente.rede_online.valor.bias.fill_(9.0)
+        agente.rede_online.vantagem.weight.zero_()
+        agente.rede_online.vantagem.bias.copy_(torch.tensor([3.0, 7.0]))
+
+    caminho = tmp_path / "dueling.pt"
+    agente.salvar(caminho)
+    politica = DQN.carregar(caminho)
+    assert politica.configuracao == configuracao
+    torch.testing.assert_close(politica.rede_online(torch.zeros(1, 6)), torch.tensor([[7.0, 11.0]]))
+    assert politica.escolher_acao(estado) == ACAO_TROCAR
 
 
 def test_controladores_e_q_learning_completam_episodio():

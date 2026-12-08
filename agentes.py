@@ -1,12 +1,23 @@
 import json
 from collections import deque
 from copy import deepcopy
+from dataclasses import asdict, dataclass
 
 import numpy as np
 import torch
 from torch import nn
 
-from simulador import ACAO_MANTER, ACAO_TROCAR, CENARIOS, VERDE_EW, VERDE_NS
+from simulador import (
+    ACAO_MANTER,
+    ACAO_TROCAR,
+    CENARIOS,
+    TRANSICAO_EW_PARA_NS,
+    VERDE_EW,
+    VERDE_MAX,
+    VERDE_MIN,
+    VERDE_NS,
+    pode_escolher_troca,
+)
 
 
 EPSILON_INICIAL = 1.0
@@ -176,36 +187,100 @@ class QLearning:
         return agente
 
 
+@dataclass(frozen=True)
+class ConfiguracaoDQN:
+    gamma: float = 0.95
+    double: bool = True
+    dueling: bool = False
+
+
+class RedeDueling(nn.Module):
+    def __init__(self):
+        super().__init__()
+        self.camadas_ocultas = nn.Sequential(
+            nn.Linear(6, 64, device="cpu", dtype=torch.float32),
+            nn.ReLU(),
+            nn.Linear(64, 64, device="cpu", dtype=torch.float32),
+            nn.ReLU(),
+        )
+        self.valor = nn.Linear(64, 1, device="cpu", dtype=torch.float32)
+        self.vantagem = nn.Linear(64, 2, device="cpu", dtype=torch.float32)
+
+    def forward(self, estado):
+        representacao = self.camadas_ocultas(estado)
+        vantagens = self.vantagem(representacao)
+        return self.valor(representacao) + vantagens - vantagens.mean(dim=-1, keepdim=True)
+
+
 class DQN:
     # Agente DQN em CPU com memória de repetição e atualização suave da rede alvo.
 
-    def __init__(self, total_passos_treino=120000, seed=42):
+    def __init__(self, total_passos_treino=120000, seed=42, *, configuracao=None):
         self.total_passos_treino = int(total_passos_treino)
         self.passos_treino = 0
         self.epsilon = EPSILON_INICIAL
-        self.gamma = 0.99
+        self.configuracao = configuracao
+        self.gamma = 0.99 if configuracao is None else configuracao.gamma
+        self.epsilon_final = EPSILON_FINAL if configuracao is None else 0.03
+        self.intervalo_atualizacao = 1
+        dueling = configuracao is not None and configuracao.dueling
+        if dueling:
+            self.epsilon_final = 0.02
+            self.intervalo_atualizacao = 2
+        self.fracao_decaimento_epsilon = FRACAO_DECAIMENTO_EPSILON if configuracao is None else 0.6
         self.tau = 0.01
         self.rng = np.random.default_rng(int(seed))
         self.memoria = deque(maxlen=10_000)
         self._somente_avaliacao = False
+        entradas = 4 if configuracao is None else 5
+        taxa_aprendizado = 1e-4 if configuracao is None else 3e-4
 
         # Inicializa a rede com a semente do agente e restaura o gerador global do PyTorch.
         with torch.random.fork_rng(devices=[]):
             torch.random.default_generator.manual_seed(int(seed))
-            self.rede_online = nn.Sequential(
-                nn.Linear(4, 64, device="cpu", dtype=torch.float32),
+            self.rede_online = RedeDueling() if dueling else nn.Sequential(
+                nn.Linear(entradas, 64, device="cpu", dtype=torch.float32),
                 nn.ReLU(),
                 nn.Linear(64, 2, device="cpu", dtype=torch.float32),
             )
         self.rede_alvo = deepcopy(self.rede_online).requires_grad_(False).eval()
-        self.otimizador = torch.optim.Adam(self.rede_online.parameters(), lr=1e-4)
+        self.otimizador = torch.optim.Adam(self.rede_online.parameters(), lr=taxa_aprendizado)
+
+    def _entradas(self, observacoes):
+        if self.configuracao is None:
+            return observacoes
+
+        if self.configuracao.dueling:
+            # Mantém o arredondamento da codificação usada na validação.
+            observacoes = observacoes.astype(np.float64, copy=False)
+        fila_ns, fila_ew, fase, tempo = np.moveaxis(observacoes, -1, 0)
+        lado_ew = (fase == VERDE_EW) | (fase == TRANSICAO_EW_PARA_NS)
+        em_transicao = (fase != VERDE_NS) & (fase != VERDE_EW)
+        fila_atual = np.where(lado_ew, fila_ew, fila_ns)
+        fila_oposta = np.where(lado_ew, fila_ns, fila_ew)
+        # Na transição, a referência é a última via que esteve verde.
+        if self.configuracao.dueling:
+            escolha = ~em_transicao & (tempo >= VERDE_MIN) & (tempo < VERDE_MAX)
+            return np.stack(
+                (fila_atual * 0.1, fila_oposta * 0.1, tempo / VERDE_MAX, em_transicao, escolha, lado_ew),
+                axis=-1,
+                dtype=np.float32,
+            )
+        return np.stack(
+            (fila_atual / 10, fila_oposta / 10, em_transicao, tempo / VERDE_MAX, lado_ew),
+            axis=-1,
+            dtype=np.float32,
+        )
 
     def escolher_acao(self, obs, avaliar=False):
+        if self.configuracao is not None and not pode_escolher_troca(obs[2], obs[3]):
+            return ACAO_MANTER
         if not (avaliar or self._somente_avaliacao) and self.rng.random() < self.epsilon:
             return int(self.rng.integers(0, 2))
 
         with torch.no_grad():
-            estado = torch.tensor(np.asarray(obs).tolist(), dtype=torch.float32, device="cpu")
+            entrada = self._entradas(np.asarray(obs))
+            estado = torch.tensor(entrada.tolist(), dtype=torch.float32, device="cpu")
             return int(self.rede_online(estado).argmax().item())
 
     def atualizar(self, obs, acao, recompensa, prox_obs, terminated, truncated=False):
@@ -216,6 +291,8 @@ class DQN:
         acao = int(acao)
         if acao not in (ACAO_MANTER, ACAO_TROCAR):
             raise ValueError(f"Ação inválida: {acao!r}. Use 0 (manter) ou 1 (trocar).")
+        if self.configuracao is not None and not pode_escolher_troca(obs[2], obs[3]):
+            acao = ACAO_MANTER
 
         self.memoria.append((
             np.array(obs, dtype=np.float32),
@@ -226,21 +303,29 @@ class DQN:
             bool(truncated),
         ))
         self.passos_treino += 1
-        self.epsilon = calcular_epsilon_linear(self.passos_treino, self.total_passos_treino)
+        self.epsilon = calcular_epsilon_linear(
+            self.passos_treino,
+            self.total_passos_treino,
+            epsilon_final=self.epsilon_final,
+            fracao_decaimento=self.fracao_decaimento_epsilon,
+        )
 
-        if self.passos_treino < DQN_INICIO_ATUALIZACOES:
+        if self.passos_treino < DQN_INICIO_ATUALIZACOES or self.passos_treino % self.intervalo_atualizacao:
             return None
         return self._treinar_lote()
 
     def _treinar_lote(self):
         indices = self.rng.choice(len(self.memoria), size=DQN_TAMANHO_LOTE, replace=False)
+        if self.configuracao is not None and self.configuracao.dueling and len(self.memoria) == self.memoria.maxlen:
+            # Reproduz a indexação do replay circular usado na validação.
+            indices = (indices - self.passos_treino) % len(self.memoria)
         lote = [self.memoria[indice] for indice in indices]
         obs, acoes, recompensas, prox_obs, terminados, _ = zip(*lote)
 
         # Listas mantêm a conversão compatível com versões do PyTorch anteriores ao NumPy 2.
-        estados = torch.tensor([estado.tolist() for estado in obs], dtype=torch.float32, device="cpu")
+        estados = torch.tensor(self._entradas(np.stack(obs)).tolist(), dtype=torch.float32, device="cpu")
         proximos_estados = torch.tensor(
-            [estado.tolist() for estado in prox_obs], dtype=torch.float32, device="cpu"
+            self._entradas(np.stack(prox_obs)).tolist(), dtype=torch.float32, device="cpu"
         )
         acoes = torch.tensor(acoes, dtype=torch.long, device="cpu").unsqueeze(1)
         recompensas = torch.tensor(recompensas, dtype=torch.float32, device="cpu")
@@ -249,7 +334,20 @@ class DQN:
         valores = self.rede_online(estados).gather(1, acoes).squeeze(1)
         with torch.no_grad():
             # Truncamento encerra a coleta do episódio, mas preserva o valor futuro.
-            valor_futuro = self.rede_alvo(proximos_estados).amax(dim=1)
+            valores_alvo = self.rede_alvo(proximos_estados)
+            if self.configuracao is None:
+                valor_futuro = valores_alvo.amax(dim=1)
+            else:
+                # Em Double DQN, a rede online escolhe e a rede alvo avalia.
+                valores_selecao = self.rede_online(proximos_estados) if self.configuracao.double else valores_alvo
+                acoes_futuras = valores_selecao.argmax(dim=1, keepdim=True)
+                sem_escolha = torch.tensor(
+                    [not pode_escolher_troca(estado[2], estado[3]) for estado in prox_obs],
+                    dtype=torch.bool,
+                    device="cpu",
+                )
+                acoes_futuras.masked_fill_(sem_escolha.unsqueeze(1), ACAO_MANTER)
+                valor_futuro = valores_alvo.gather(1, acoes_futuras).squeeze(1)
             alvos = recompensas + self.gamma * valor_futuro.masked_fill(terminados, 0.0)
 
         perda = nn.functional.mse_loss(valores, alvos)
@@ -264,13 +362,20 @@ class DQN:
 
     def salvar(self, caminho):
         # Salva os pesos da política aprendida para avaliação.
-        torch.save(self.rede_online.state_dict(), caminho)
+        pesos = self.rede_online.state_dict()
+        if self.configuracao is not None:
+            pesos = {"configuracao": asdict(self.configuracao), "pesos": pesos}
+        torch.save(pesos, caminho)
 
     @classmethod
     def carregar(cls, caminho):
         # Carrega os pesos em CPU e disponibiliza a política somente para avaliação.
         pesos = torch.load(caminho, map_location="cpu", weights_only=True)
-        agente = cls()
+        configuracao = None
+        if "configuracao" in pesos:
+            configuracao = ConfiguracaoDQN(**pesos["configuracao"])
+            pesos = pesos["pesos"]
+        agente = cls(configuracao=configuracao)
         agente.rede_online.load_state_dict(pesos)
         agente.rede_online.requires_grad_(False).eval()
         agente.rede_alvo.load_state_dict(pesos)

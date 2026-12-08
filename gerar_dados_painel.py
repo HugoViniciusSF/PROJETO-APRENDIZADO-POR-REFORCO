@@ -5,6 +5,7 @@ from tempfile import TemporaryDirectory
 
 RAIZ = Path(__file__).resolve().parent
 SEMENTE = 1000
+MODELO_DQN = "dueling_double_dqn"
 TOTAL_PASSOS = 600
 CENARIOS = ("equilibrado", "predominio_ns", "predominio_ew")
 CONTROLADORES = ("ciclo_fixo", "maior_fila", "q_learning", "dqn")
@@ -54,6 +55,8 @@ def normalizar_trajetoria(trajetoria, contexto):
 def preparar_dados(registros):
     if not isinstance(registros, dict) or type(registros.get("semente")) is not int or registros["semente"] != SEMENTE:
         raise ValueError(f"O registro deve ter a semente {SEMENTE}.")
+    if registros.get("modelo_dqn") != MODELO_DQN:
+        raise ValueError("O registro deve conter a trajetória do Dueling Double DQN.")
 
     cenarios_registrados = registros["cenarios"]
     if not isinstance(cenarios_registrados, dict) or set(cenarios_registrados) != set(CENARIOS):
@@ -79,7 +82,7 @@ def preparar_dados(registros):
 
         cenarios[cenario] = {"chegadas": chegadas_comuns, "controladores": controladores}
 
-    return {"semente": SEMENTE, "passos": TOTAL_PASSOS, "cenarios": cenarios}
+    return {"semente": SEMENTE, "modelo_dqn": MODELO_DQN, "passos": TOTAL_PASSOS, "cenarios": cenarios}
 
 
 def gerar_dados(origem, destino):

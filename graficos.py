@@ -10,7 +10,9 @@ CONTROLADORES = {
     "ciclo_fixo": ("Ciclo fixo", "#536175"),
     "maior_fila": ("Maior fila", "#cf7829"),
     "q_learning": ("Q-learning", "#007a75"),
-    "dqn": ("DQN", "#864880"),
+    "dqn_original": ("DQN original", "#9b6596"),
+    "double_dqn": ("Double DQN", "#6156a6"),
+    "dqn": ("Dueling Double DQN", "#453378"),
 }
 JANELA_MEDIA_MOVEL = 10
 
@@ -57,13 +59,13 @@ def _curvas_treino(diretorio, cenarios, treino):
     figura.savefig(diretorio / "curvas_treino.png", dpi=160)
 
 
-def _espera_avaliacao(diretorio, cenarios, avaliacao):
+def _espera_avaliacao(diretorio, cenarios, avaliacao, episodios):
     figura = Figure(figsize=(10.2, 5.3))
     FigureCanvasAgg(figura)
     eixo = figura.subplots()
     figura.subplots_adjust(left=0.13, right=0.97, bottom=0.15, top=0.81)
     posicoes = np.arange(len(cenarios))
-    largura = 0.18
+    largura = 0.135
 
     for indice, (controlador, (nome, cor)) in enumerate(CONTROLADORES.items()):
         esperas = [avaliacao[cenario][controlador]["espera_acumulada"] for cenario in cenarios]
@@ -80,14 +82,17 @@ def _espera_avaliacao(diretorio, cenarios, avaliacao):
     _estilizar_eixo(eixo)
     figura.suptitle("Espera acumulada na avaliação", y=0.96, fontsize=16, fontweight="bold")
     linhas, nomes = eixo.get_legend_handles_labels()
-    figura.legend(linhas, nomes, loc="upper center", bbox_to_anchor=(0.5, 0.91), ncol=4, frameon=False)
+    figura.legend(
+        linhas, nomes, loc="upper center", bbox_to_anchor=(0.5, 0.91),
+        ncol=len(CONTROLADORES), frameon=False, fontsize=9,
+    )
     figura.text(
         0.5, 0.035, "Barras de erro mostram o desvio padrão populacional (ddof=0) entre os "
-        "20 episódios de tráfego de cada cenário e controlador.", ha="center", fontsize=9, color="#46515e",
+        f"{episodios} episódios de tráfego por cenário e controlador.", ha="center", fontsize=9, color="#46515e",
     )
     figura.savefig(diretorio / "espera_avaliacao.png", dpi=160)
 
 
-def gerar_graficos(diretorio: Path, cenarios: dict, treino: dict, avaliacao: dict) -> None:
+def gerar_graficos(diretorio: Path, cenarios: dict, treino: dict, avaliacao: dict, episodios: int) -> None:
     _curvas_treino(diretorio, cenarios, treino)
-    _espera_avaliacao(diretorio, cenarios, avaliacao)
+    _espera_avaliacao(diretorio, cenarios, avaliacao, episodios)

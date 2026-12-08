@@ -3,10 +3,11 @@
 
   const dados = window.DADOS_PAINEL;
   const interfacePainel = document.getElementById("interface");
-  if (!dados?.cenarios || !Number.isInteger(dados.passos) || dados.passos < 1) {
+  if (dados?.modelo_dqn !== "dueling_double_dqn" || !dados.cenarios
+      || !Number.isInteger(dados.passos) || dados.passos < 1) {
     interfacePainel.hidden = true;
     const aviso = document.getElementById("erro-dados");
-    aviso.textContent = "Confira se dados.js está na mesma pasta do painel ou gere o arquivo conforme o README.";
+    aviso.textContent = "Os dados desta versão do painel não foram carregados. Reabra o painel atualizado ou gere o arquivo dados.js conforme o README.";
     aviso.hidden = false;
     return;
   }

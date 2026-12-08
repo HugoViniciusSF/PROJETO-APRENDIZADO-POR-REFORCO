@@ -26,6 +26,10 @@ CENARIOS = {
 }
 
 
+def pode_escolher_troca(fase, tempo):
+    return fase in (VERDE_NS, VERDE_EW) and VERDE_MIN <= tempo < VERDE_MAX
+
+
 class CruzamentoEnv(gym.Env):
     # Ambiente Gymnasium de um cruzamento com duas filas (NS e EW).
     #
@@ -141,7 +145,7 @@ class CruzamentoEnv(gym.Env):
         # Restrições de tempo ficam no ambiente; o agente aprende usando a ação solicitada.
         if self.fase in (VERDE_NS, VERDE_EW):
             forcar_troca = self.tempo_na_fase >= VERDE_MAX
-            aceitar_troca = self.tempo_na_fase >= VERDE_MIN and acao == ACAO_TROCAR
+            aceitar_troca = acao == ACAO_TROCAR and pode_escolher_troca(self.fase, self.tempo_na_fase)
             if forcar_troca or aceitar_troca:
                 self.fase = TRANSICAO_NS_PARA_EW if self.fase == VERDE_NS else TRANSICAO_EW_PARA_NS
                 self.tempo_na_fase = 1
